@@ -41,14 +41,14 @@ public final class FirmwarePresets {
                     name -> name.startsWith("losehu") && name.endsWith(".bin"),
                     "LOSEHU release firmware for the UV-K5/K6 family. Check the release notes for variant details."),
             new Preset("F4HWN Fusion/Service (UV-K5 V3 / UV-K1)", "armel/uv-k1-k5v3-firmware-custom",
-                    Set.of(DfuProtocol.Target.K5_V3, DfuProtocol.Target.K1), true,
+                    Set.of(DfuProtocol.Target.K5_V3, DfuProtocol.Target.K1), false,
                     name -> (name.startsWith("f4hwn.fusion.") || name.startsWith("f4hwn.service.")) &&
                             name.endsWith(".bin"),
-                    "UV Studio package for modern radios; includes external assets and is not a direct-DFU image."),
+                    "FWA1/FWAT firmware and asset bundles are installed in two stages by this tool."),
             new Preset("CEC/F4HWN (UV-K5 V3 / UV-K1)", "Xserv-dev/UVK5-K1V3-FIRMWARE-CUSTOM-CEC-F4HWN",
-                    Set.of(DfuProtocol.Target.K5_V3, DfuProtocol.Target.K1), true,
+                    Set.of(DfuProtocol.Target.K5_V3, DfuProtocol.Target.K1), false,
                     name -> name.equals("f4hwn.cechwn.bin"),
-                    "CEC/F4HWN package for modern radios; use UV Studio to install its firmware and assets.")
+                    "CEC/F4HWN FWA1/FWAT bundle; this tool installs both the firmware image and external assets.")
     );
 
     private FirmwarePresets() {

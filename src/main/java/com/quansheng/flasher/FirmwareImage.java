@@ -1,16 +1,24 @@
 package com.quansheng.flasher;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.zip.CRC32;
 
 public final class FirmwareImage {
     private static final int MIN_FILE_SIZE = 0x4000;
     private static final int MAX_FILE_SIZE = 2 * 1024 * 1024;
+    private static final int MAX_MODERN_IMAGE_SIZE = 0x1D800;
+    private static final int ASSET_ZONE_SIZE = 0x4000;
+    private static final int ASSET_HEADER_SIZE = 32;
+    private static final int PACKAGE_TRAILER_SIZE = 16;
+    private static final long ASSET_MAGIC = 0x31415746L;
+    private static final long PACKAGE_TRAILER_MAGIC = 0x54415746L;
     private static final int VERSION_OFFSET = 0x2000;
     private static final int VERSION_LENGTH = 16;
     private static final long ARM_RAM_LOWER = 0x20000000L;
@@ -41,15 +49,17 @@ public final class FirmwareImage {
     private final String format;
     private final String version;
     private final boolean crcVerified;
+    private final byte[] assetPack;
 
     private FirmwareImage(Path source, int fileSize, byte[] image, String format,
-                          String version, boolean crcVerified) {
+                          String version, boolean crcVerified, byte[] assetPack) {
         this.source = source;
         this.fileSize = fileSize;
         this.image = image.clone();
         this.format = format;
         this.version = version;
         this.crcVerified = crcVerified;
+        this.assetPack = assetPack == null ? null : assetPack.clone();
     }
 
     public static FirmwareImage read(Path path) throws IOException {
@@ -60,9 +70,25 @@ public final class FirmwareImage {
         return parse(path, Files.readAllBytes(path));
     }
 
+    public static FirmwareImage readBundledF4hwn() throws IOException {
+        try (InputStream input = FirmwareImage.class.getResourceAsStream("/firmware/f4hwn.bin")) {
+            if (input == null) {
+                throw new IOException("The bundled F4HWN firmware is missing. Rebuild the flasher from the firmware workspace.");
+            }
+            FirmwareImage image = parse(Path.of("Bundled F4HWN firmware v4.3.bin"), input.readAllBytes());
+            image.assertFitsTarget(DfuProtocol.Target.K5_LEGACY);
+            return image;
+        }
+    }
+
     static FirmwareImage parse(Path path, byte[] encoded) throws IOException {
         if (encoded.length < MIN_FILE_SIZE || encoded.length > MAX_FILE_SIZE) {
             throw new IOException("Firmware file must be between 16 KB and 2 MB.");
+        }
+
+        FirmwareImage bundle = parseAssetBundle(path, encoded);
+        if (bundle != null) {
+            return bundle;
         }
 
         if (isRawFirmware(encoded)) {
@@ -71,7 +97,7 @@ public final class FirmwareImage {
                     : new byte[0];
             String version = asciiVersion(versionBytes);
             return new FirmwareImage(path, encoded.length, encoded, "Raw ARM firmware",
-                    version.isEmpty() ? "not embedded" : version, false);
+                    version.isEmpty() ? "not embedded" : version, false, null);
         }
 
         boolean crcVerified = false;
@@ -101,7 +127,72 @@ public final class FirmwareImage {
                 decoded.length - VERSION_OFFSET - VERSION_LENGTH);
         return new FirmwareImage(path, encoded.length, image,
                 crcVerified ? "Packed firmware (CRC verified)" : "Packed firmware (no CRC)",
-                version, crcVerified);
+                version, crcVerified, null);
+    }
+
+    private static FirmwareImage parseAssetBundle(Path path, byte[] encoded) throws IOException {
+        if (encoded.length < PACKAGE_TRAILER_SIZE ||
+                readU32(encoded, encoded.length - PACKAGE_TRAILER_SIZE) != PACKAGE_TRAILER_MAGIC) {
+            return null;
+        }
+
+        int trailerOffset = encoded.length - PACKAGE_TRAILER_SIZE;
+        long imageSizeLong = readU32(encoded, trailerOffset + 4);
+        long packSizeLong = readU32(encoded, trailerOffset + 8);
+        long packageCrc = readU32(encoded, trailerOffset + 12);
+        if (imageSizeLong < MIN_FILE_SIZE || imageSizeLong > MAX_MODERN_IMAGE_SIZE ||
+                packSizeLong < ASSET_HEADER_SIZE || packSizeLong > ASSET_ZONE_SIZE ||
+                imageSizeLong + packSizeLong + PACKAGE_TRAILER_SIZE != encoded.length) {
+            throw new IOException("Invalid F4HWN firmware/assets package lengths.");
+        }
+
+        int imageSize = (int) imageSizeLong;
+        int packSize = (int) packSizeLong;
+        byte[] image = Arrays.copyOfRange(encoded, 0, imageSize);
+        byte[] assetPack = Arrays.copyOfRange(encoded, imageSize, imageSize + packSize);
+        if (!isRawFirmware(image)) {
+            throw new IOException("F4HWN package does not contain a valid raw ARM firmware image.");
+        }
+        if (readU32(assetPack, 0) != ASSET_MAGIC ||
+                readU16(assetPack, 4) != 1 ||
+                readU16(assetPack, 6) != ASSET_HEADER_SIZE ||
+                readU32(assetPack, 8) != packSize - ASSET_HEADER_SIZE) {
+            throw new IOException("Invalid FWA1 external asset pack header.");
+        }
+
+        long payloadCrc = readU32(assetPack, 12);
+        if (crc32(assetPack, ASSET_HEADER_SIZE, packSize - ASSET_HEADER_SIZE) != payloadCrc) {
+            throw new IOException("FWA1 external asset pack CRC does not match.");
+        }
+        if (crc32(encoded, 0, trailerOffset) != packageCrc) {
+            throw new IOException("F4HWN firmware/assets package CRC does not match.");
+        }
+
+        byte[] packedBuildId = Arrays.copyOfRange(assetPack, 16, ASSET_HEADER_SIZE);
+        byte[] imageBuildId = findBuildId(image);
+        if (imageBuildId == null || !Arrays.equals(packedBuildId, imageBuildId)) {
+            throw new IOException("Firmware image and FWA1 assets have different build IDs.");
+        }
+
+        byte[] versionBytes = image.length >= VERSION_OFFSET + VERSION_LENGTH
+                ? Arrays.copyOfRange(image, VERSION_OFFSET, VERSION_OFFSET + VERSION_LENGTH)
+                : new byte[0];
+        String version = asciiVersion(versionBytes);
+        return new FirmwareImage(path, encoded.length, image,
+                "FWA1/FWAT firmware + assets package (CRC verified)",
+                version.isEmpty() ? "not embedded" : version, true, assetPack);
+    }
+
+    private static byte[] findBuildId(byte[] image) {
+        for (int i = 0; i <= image.length - 32; i++) {
+            if (readU32(image, i) == 4 && readU32(image, i + 4) == 16 &&
+                    readU32(image, i + 8) == 3 &&
+                    image[i + 12] == 'G' && image[i + 13] == 'N' &&
+                    image[i + 14] == 'U' && image[i + 15] == 0) {
+                return Arrays.copyOfRange(image, i + 16, i + 32);
+            }
+        }
+        return null;
     }
 
     private static boolean isRawFirmware(byte[] bytes) {
@@ -137,9 +228,29 @@ public final class FirmwareImage {
         return Byte.toUnsignedInt(bytes[offset]) | Byte.toUnsignedInt(bytes[offset + 1]) << 8;
     }
 
+    private static int readU16(byte[] bytes, int offset) {
+        return littleEndianU16(bytes, offset);
+    }
+
+    private static long readU32(byte[] bytes, int offset) {
+        return Byte.toUnsignedLong(bytes[offset]) |
+                Byte.toUnsignedLong(bytes[offset + 1]) << 8 |
+                Byte.toUnsignedLong(bytes[offset + 2]) << 16 |
+                Byte.toUnsignedLong(bytes[offset + 3]) << 24;
+    }
+
+    private static long crc32(byte[] bytes, int offset, int length) {
+        CRC32 crc = new CRC32();
+        crc.update(bytes, offset, length);
+        return crc.getValue();
+    }
+
     public void assertFitsTarget(DfuProtocol.Target target) throws IOException {
         if (target == null) {
             throw new IOException("The detected bootloader is not in the supported firmware allowlist.");
+        }
+        if (assetPack != null && target != DfuProtocol.Target.K5_V3 && target != DfuProtocol.Target.K1) {
+            throw new IOException("FWA1/FWAT firmware/assets packages are supported only on UV-K5 V3 and UV-K1 radios.");
         }
         if (image.length < MIN_FILE_SIZE) {
             throw new IOException("Firmware image is too small to be a complete supported firmware (minimum 16 KB).");
@@ -148,9 +259,10 @@ public final class FirmwareImage {
             throw new IOException("Firmware image is too large for the UV-K5 V1/V2 bootloader (" +
                     image.length + " > 61440 bytes).");
         }
-        if ((target == DfuProtocol.Target.K5_V3 || target == DfuProtocol.Target.K1) && image.length > 0x18000) {
+        if ((target == DfuProtocol.Target.K5_V3 || target == DfuProtocol.Target.K1) &&
+                image.length > MAX_MODERN_IMAGE_SIZE) {
             throw new IOException("Firmware image is too large for this radio family (" +
-                    image.length + " > 98304 bytes).");
+                    image.length + " > " + MAX_MODERN_IMAGE_SIZE + " bytes).");
         }
     }
 
@@ -176,5 +288,13 @@ public final class FirmwareImage {
 
     public boolean crcVerified() {
         return crcVerified;
+    }
+
+    public boolean hasAssetPack() {
+        return assetPack != null;
+    }
+
+    public byte[] assetPack() {
+        return assetPack == null ? new byte[0] : assetPack.clone();
     }
 }
