@@ -18,6 +18,18 @@ if not exist "%APP_DIR%lib\gson-2.13.2.jar" (
     exit /b 1
 )
 if not exist "%APP_DIR%build\classes" mkdir "%APP_DIR%build\classes"
+if not exist "%APP_DIR%..\f4hwn.bin" (
+    echo Missing firmware to bundle: "%APP_DIR%..\f4hwn.bin"
+    pause
+    exit /b 1
+)
+if not exist "%APP_DIR%build\classes\firmware" mkdir "%APP_DIR%build\classes\firmware"
+copy /Y "%APP_DIR%..\f4hwn.bin" "%APP_DIR%build\classes\firmware\f4hwn.bin" >nul
+if errorlevel 1 (
+    echo Could not copy the bundled F4HWN firmware.
+    pause
+    exit /b 1
+)
 javac --release 17 -encoding UTF-8 -cp "%APP_DIR%lib\*" -sourcepath "%APP_DIR%src\main\java" -d "%APP_DIR%build\classes" "%APP_DIR%src\main\java\com\quansheng\flasher\FlashToolApp.java" "%APP_DIR%src\main\java\com\quansheng\flasher\SelfTest.java"
 if errorlevel 1 (
     echo Java compilation failed.

@@ -6,9 +6,11 @@ import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
+import javax.swing.DefaultListCellRenderer;
 import javax.swing.JFileChooser;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
+import javax.swing.JList;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JProgressBar;
@@ -51,7 +53,9 @@ public final class FlashToolApp {
             "I have confirmed this firmware is intended for the detected radio model.");
     private final JButton refreshButton = new JButton("Refresh");
     private final JButton detectButton = new JButton("Detect bootloader");
+    private final JButton screenMirrorButton = new JButton("Screen mirror");
     private final JButton browseButton = new JButton("Browse…");
+    private final JButton bundledFirmwareButton = new JButton("Load bundled F4HWN");
     private final JButton downloadButton = new JButton("Download…");
     private final JButton refreshPresetsButton = new JButton("Find releases");
     private final JButton downloadPresetButton = new JButton("Download preset");
@@ -63,6 +67,7 @@ public final class FlashToolApp {
     private final JProgressBar progressBar = new JProgressBar(0, 100);
 
     private FirmwareImage firmware;
+    private boolean bundledFirmwareSelected;
     private String detectedBootVersion;
     private String detectedPort;
     private boolean busy;
@@ -99,6 +104,7 @@ public final class FlashToolApp {
             }
             return;
         }
+        UiText.initialize();
         if (args.length > 0 && "--ui-smoke-test".equals(args[0])) {
             SwingUtilities.invokeLater(() -> {
                 FlashToolApp app = new FlashToolApp();
@@ -126,7 +132,28 @@ public final class FlashToolApp {
 
         JLabel title = new JLabel("QUANSHENG FIRMWARE FLASHER");
         title.setFont(title.getFont().deriveFont(Font.BOLD, 19f));
-        root.add(title, BorderLayout.NORTH);
+        JPanel heading = new JPanel(new BorderLayout(8, 0));
+        heading.add(title, BorderLayout.CENTER);
+        JPanel languageControls = new JPanel(new BorderLayout(5, 0));
+        languageControls.add(new JLabel("Language:"), BorderLayout.WEST);
+        JComboBox<UiText.Language> languageBox = new JComboBox<>(UiText.languages());
+        languageBox.setSelectedItem(UiText.currentLanguage());
+        languageBox.setToolTipText("Choose interface language");
+        languageBox.addActionListener(event ->
+                UiText.setLanguage((UiText.Language) languageBox.getSelectedItem()));
+        languageControls.add(languageBox, BorderLayout.CENTER);
+        heading.add(languageControls, BorderLayout.EAST);
+        root.add(heading, BorderLayout.NORTH);
+
+        modelBox.setRenderer(new DefaultListCellRenderer() {
+            @Override
+            public Component getListCellRendererComponent(JList<?> list, Object value, int index,
+                                                          boolean isSelected, boolean cellHasFocus) {
+                return super.getListCellRendererComponent(list,
+                        value == null ? null : UiText.text(value.toString()),
+                        index, isSelected, cellHasFocus);
+            }
+        });
 
         JPanel content = new JPanel();
         content.setLayout(new BoxLayout(content, BoxLayout.Y_AXIS));
@@ -180,7 +207,7 @@ public final class FlashToolApp {
             @Override
             public void windowClosing(WindowEvent event) {
                 if (busy) {
-                    JOptionPane.showMessageDialog(frame,
+                    showMessage(
                             "Wait for the current operation to finish before closing the flasher.",
                             "Operation in progress", JOptionPane.WARNING_MESSAGE);
                 } else {
@@ -188,6 +215,7 @@ public final class FlashToolApp {
                 }
             }
         });
+        UiText.install(frame);
     }
 
     private JPanel createRadioPanel() {
@@ -214,10 +242,14 @@ public final class FlashToolApp {
         c.weightx = 0;
         panel.add(refreshButton, c);
 
-        c.gridx = 1;
+        c.gridx = 0;
         c.gridy = 1;
         c.gridwidth = 1;
         c.anchor = GridBagConstraints.WEST;
+        screenMirrorButton.setToolTipText("Show the radio's live LCD over its serial connection.");
+        screenMirrorButton.addActionListener(event -> openScreenMirror());
+        panel.add(screenMirrorButton, c);
+        c.gridx = 1;
         detectButton.addActionListener(event -> startDetection());
         panel.add(detectButton, c);
         c.gridx = 2;
@@ -258,6 +290,10 @@ public final class FlashToolApp {
         c.weightx = 0;
         browseButton.addActionListener(event -> browseFirmware());
         panel.add(browseButton, c);
+        c.gridx = 3;
+        bundledFirmwareButton.setToolTipText("Load the F4HWN v4.3 firmware bundled in this application.");
+        bundledFirmwareButton.addActionListener(event -> loadBundledF4hwn());
+        panel.add(bundledFirmwareButton, c);
 
         c.gridx = 0;
         c.gridy = 1;
@@ -345,8 +381,8 @@ public final class FlashToolApp {
 
     private void browseFirmware() {
         JFileChooser chooser = new JFileChooser();
-        chooser.setDialogTitle("Select firmware image");
-        chooser.setFileFilter(new FileNameExtensionFilter("Firmware images (*.bin)", "bin"));
+        chooser.setDialogTitle(UiText.text("Select firmware image"));
+        chooser.setFileFilter(new FileNameExtensionFilter(UiText.text("Firmware images (*.bin)"), "bin"));
         if (chooser.showOpenDialog(frame) == JFileChooser.APPROVE_OPTION) {
             loadFirmware(chooser.getSelectedFile().toPath());
         }
@@ -354,11 +390,16 @@ public final class FlashToolApp {
 
     private void loadFirmware(Path path) {
         safetyCheck.setSelected(false);
+        bundledFirmwareSelected = false;
         try {
             firmware = FirmwareImage.read(path);
             fileField.setText(path.toString());
-            firmwareInfoLabel.setText(String.format("%s | %,d bytes | %s",
-                    firmware.format(), firmware.image().length, firmware.version()));
+            firmwareInfoLabel.setText(firmware.hasAssetPack()
+                    ? String.format("%s | %,d-byte image + %,d-byte assets (%,d total) | %s",
+                            firmware.format(), firmware.image().length, firmware.assetPack().length,
+                            firmware.fileSize(), firmware.version())
+                    : String.format("%s | %,d bytes | %s",
+                            firmware.format(), firmware.image().length, firmware.version()));
             statusLabel.setText("Firmware loaded. Detect the radio before flashing.");
             progressBar.setValue(0);
         } catch (IOException failure) {
@@ -366,8 +407,29 @@ public final class FlashToolApp {
             fileField.setText(path.toString());
             firmwareInfoLabel.setText("Invalid or unsupported firmware image.");
             statusLabel.setText(failure.getMessage());
-            JOptionPane.showMessageDialog(frame, failure.getMessage(),
+            showMessage(failure.getMessage(),
                     "Firmware file rejected", JOptionPane.ERROR_MESSAGE);
+        }
+        updateFlashButton();
+    }
+
+    private void loadBundledF4hwn() {
+        safetyCheck.setSelected(false);
+        try {
+            firmware = FirmwareImage.readBundledF4hwn();
+            bundledFirmwareSelected = true;
+            fileField.setText("Bundled F4HWN Custom v4.3");
+            firmwareInfoLabel.setText(String.format("%s | %,d bytes | UV-K5 V1/V2 only",
+                    firmware.format(), firmware.image().length));
+            statusLabel.setText("Bundled F4HWN firmware loaded. Detect the radio before flashing.");
+            progressBar.setValue(0);
+        } catch (IOException failure) {
+            firmware = null;
+            bundledFirmwareSelected = false;
+            firmwareInfoLabel.setText("Bundled F4HWN firmware is unavailable.");
+            statusLabel.setText(failure.getMessage());
+            showMessage(failure.getMessage(),
+                    "Bundled firmware unavailable", JOptionPane.ERROR_MESSAGE);
         }
         updateFlashButton();
     }
@@ -380,13 +442,13 @@ public final class FlashToolApp {
                 throw new IllegalArgumentException("Only direct HTTPS firmware URLs are allowed.");
             }
         } catch (IllegalArgumentException failure) {
-            JOptionPane.showMessageDialog(frame, failure.getMessage(), "Invalid URL", JOptionPane.ERROR_MESSAGE);
+            showMessage(failure.getMessage(), "Invalid URL", JOptionPane.ERROR_MESSAGE);
             return;
         }
 
         JFileChooser chooser = new JFileChooser();
-        chooser.setDialogTitle("Save firmware download");
-        chooser.setFileFilter(new FileNameExtensionFilter("Firmware images (*.bin)", "bin"));
+        chooser.setDialogTitle(UiText.text("Save firmware download"));
+        chooser.setFileFilter(new FileNameExtensionFilter(UiText.text("Firmware images (*.bin)"), "bin"));
         String filename = Path.of(uri.getPath()).getFileName() == null
                 ? "firmware.bin" : Path.of(uri.getPath()).getFileName().toString();
         chooser.setSelectedFile(Path.of(filename).toFile());
@@ -414,7 +476,7 @@ public final class FlashToolApp {
     private void loadPresetAssets() {
         FirmwarePresets.Preset preset = selectedPreset();
         if (preset == null) {
-            JOptionPane.showMessageDialog(frame, "Select a firmware project first.");
+            showMessage("Select a firmware project first.");
             return;
         }
         DfuProtocol.Target target = currentRadioTarget();
@@ -461,17 +523,17 @@ public final class FlashToolApp {
         FirmwarePresets.Asset asset = (FirmwarePresets.Asset) presetAssetBox.getSelectedItem();
         DfuProtocol.Target target = currentRadioTarget();
         if (asset == null || target == null) {
-            JOptionPane.showMessageDialog(frame,
+            showMessage(
                     "Select a radio model or detect the radio before downloading a firmware preset.");
             return;
         }
         if (!asset.preset().supports(target)) {
-            JOptionPane.showMessageDialog(frame, "This firmware preset is not for the selected radio family.",
+            showMessage("This firmware preset is not for the selected radio family.",
                     "Model mismatch", JOptionPane.ERROR_MESSAGE);
             return;
         }
         if (asset.preset().requiresExternalFlasher()) {
-            int choice = JOptionPane.showConfirmDialog(frame,
+            int choice = showConfirm(
                     asset.preset().note() + "\n\nThis package will only be downloaded; it will not be sent " +
                             "to the radio by this flasher. Continue?",
                     "External flashing tool required", JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE);
@@ -481,8 +543,8 @@ public final class FlashToolApp {
         }
 
         JFileChooser chooser = new JFileChooser();
-        chooser.setDialogTitle("Save " + asset.name());
-        chooser.setFileFilter(new FileNameExtensionFilter("Firmware package (*.bin)", "bin"));
+        chooser.setDialogTitle(UiText.text("Save firmware download"));
+        chooser.setFileFilter(new FileNameExtensionFilter(UiText.text("Firmware package (*.bin)"), "bin"));
         chooser.setSelectedFile(Path.of(asset.name()).toFile());
         if (chooser.showSaveDialog(frame) != JFileChooser.APPROVE_OPTION) {
             return;
@@ -560,6 +622,7 @@ public final class FlashToolApp {
 
     private void clearFirmware() {
         firmware = null;
+        bundledFirmwareSelected = false;
         fileField.setText("");
         firmwareInfoLabel.setText("Choose a local .bin, HTTPS URL, or firmware preset.");
         safetyCheck.setSelected(false);
@@ -569,18 +632,18 @@ public final class FlashToolApp {
     private void showPresetError(String message) {
         presetNoteLabel.setText("Could not load release assets.");
         statusLabel.setText(message);
-        JOptionPane.showMessageDialog(frame, message, "Firmware preset lookup failed", JOptionPane.ERROR_MESSAGE);
+        showMessage(message, "Firmware preset lookup failed", JOptionPane.ERROR_MESSAGE);
     }
 
     private void showDownloadError(String message) {
         statusLabel.setText("Download failed.");
-        JOptionPane.showMessageDialog(frame, message, "Download failed", JOptionPane.ERROR_MESSAGE);
+        showMessage(message, "Download failed", JOptionPane.ERROR_MESSAGE);
     }
 
     private void startDetection() {
         String portName = selectedPortName();
         if (portName == null) {
-            JOptionPane.showMessageDialog(frame, "Select a COM port first.");
+            showMessage("Select a COM port first.");
             return;
         }
         detectedBootVersion = null;
@@ -623,31 +686,61 @@ public final class FlashToolApp {
         }.execute();
     }
 
+    private void openScreenMirror() {
+        String previouslySelectedPort = selectedPortName();
+        refreshPorts();
+        String portName = selectedPortName();
+        if (portName == null) {
+            showMessage(
+                    "No serial ports are available. Reconnect the radio, then click Refresh.");
+            return;
+        }
+        if (previouslySelectedPort == null) {
+            showMessage(
+                    "Choose the radio's current COM port, then click Screen mirror again.");
+            return;
+        }
+        if (!previouslySelectedPort.equals(portName)) {
+            showMessage(
+                    "The selected port changed from " + previouslySelectedPort + " to " + portName +
+                            " after refreshing. Verify that this is the radio's normal-mode port, then try again.",
+                    "COM port changed", JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+        ScreenMirrorWindow.open(frame, portName);
+    }
+
     private void startFlash() {
         String portName = selectedPortName();
         if (firmware == null || detectedBootVersion == null || portName == null) {
             return;
         }
         if (!portName.equals(detectedPort)) {
-            JOptionPane.showMessageDialog(frame, "Detect the radio again on the currently selected COM port.");
+            showMessage("Detect the radio again on the currently selected COM port.");
             return;
         }
         if (!safetyCheck.isSelected()) {
-            JOptionPane.showMessageDialog(frame, "Confirm that this firmware is intended for the detected model.");
+            showMessage("Confirm that this firmware is intended for the detected model.");
             return;
         }
         if (!DfuProtocol.selectionMatches(detectedBootVersion, selectedModel())) {
-            JOptionPane.showMessageDialog(frame,
+            showMessage(
                     "Selected model does not match the detected bootloader.", "Firmware rejected",
                     JOptionPane.ERROR_MESSAGE);
             return;
         }
 
         DfuProtocol.Target target = DfuProtocol.targetForBootloader(detectedBootVersion);
+        if (bundledFirmwareSelected && target != DfuProtocol.Target.K5_LEGACY) {
+            showMessage(
+                    "The bundled F4HWN v4.3 image is built for UV-K5 V1/V2 only.",
+                    "Firmware rejected", JOptionPane.ERROR_MESSAGE);
+            return;
+        }
         try {
             firmware.assertFitsTarget(target);
         } catch (IOException rejected) {
-            JOptionPane.showMessageDialog(frame, rejected.getMessage(),
+            showMessage(rejected.getMessage(),
                     "Firmware rejected", JOptionPane.ERROR_MESSAGE);
             return;
         }
@@ -657,11 +750,16 @@ public final class FlashToolApp {
                 "\nFirmware: " + firmware.source().getFileName() +
                 "\nImage size: " + String.format("%,d", firmware.image().length) + " bytes" +
                 "\nFirmware version: " + firmware.version() +
-                "\n\nThe bootloader family and image size are checked, but a custom .bin may not identify its radio target." +
+                (bundledFirmwareSelected
+                        ? "\n\nThis bundled F4HWN v4.3 image is for UV-K5 V1/V2 only."
+                        : "\n\nThe bootloader family and image size are checked, but a custom .bin may not identify its radio target.") +
+                (firmware.hasAssetPack()
+                        ? "\nThis bundle also requires an external asset upload after the firmware reboots. Keep the radio powered and connected to the same COM port until both steps finish."
+                        : "") +
                 "\nA wrong image can brick the radio.\n\nProceed with flashing?";
         Object[] options = {"Flash", "Cancel"};
-        int answer = JOptionPane.showOptionDialog(frame, message, "Confirm firmware flash",
-                JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE, null, options, options[1]);
+        int answer = showOptions(message, "Confirm firmware flash",
+                JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE, options, options[1]);
         if (answer != 0) {
             return;
         }
@@ -697,17 +795,26 @@ public final class FlashToolApp {
                 try {
                     SerialDfuFlasher.DeviceInfo device = get();
                     progressBar.setValue(100);
-                    statusLabel.setText("Firmware write complete. The radio should reboot.");
-                    JOptionPane.showMessageDialog(frame,
+                    statusLabel.setText(firmware.hasAssetPack()
+                            ? "Firmware and external asset installation complete."
+                            : "Firmware write complete. The radio should reboot.");
+                    showMessage(
                             "Flash complete for " + device.model() +
-                                    ". Allow the radio to reboot before disconnecting the cable.",
+                                    (firmware.hasAssetPack()
+                                            ? ". Firmware and external assets were installed; allow the radio to reboot before disconnecting."
+                                            : ". Allow the radio to reboot before disconnecting the cable."),
                             "Flash complete", JOptionPane.INFORMATION_MESSAGE);
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                     showFlashError("Flashing was interrupted. Do not disconnect power if the radio is still in DFU mode.");
                 } catch (ExecutionException failure) {
-                    showFlashError(rootMessage(failure) +
-                            "\n\nDo not disconnect power if the radio is still in DFU mode.");
+                    Throwable cause = failure.getCause();
+                    if (cause instanceof SerialDfuFlasher.PartialFlashException partialFlash) {
+                        showFlashError(partialFlash.getMessage());
+                    } else {
+                        showFlashError(rootMessage(failure) +
+                                "\n\nDo not disconnect power if the radio is still in DFU mode.");
+                    }
                 }
             }
         };
@@ -721,12 +828,39 @@ public final class FlashToolApp {
 
     private void showDetectionError(String message) {
         statusLabel.setText(message);
-        JOptionPane.showMessageDialog(frame, message, "Radio detection failed", JOptionPane.ERROR_MESSAGE);
+        showMessage(message, "Radio detection failed", JOptionPane.ERROR_MESSAGE);
     }
 
     private void showFlashError(String message) {
         statusLabel.setText("Flashing failed; keep the radio powered and review the error.");
-        JOptionPane.showMessageDialog(frame, message, "Firmware flash failed", JOptionPane.ERROR_MESSAGE);
+        showMessage(message, "Firmware flash failed", JOptionPane.ERROR_MESSAGE);
+    }
+
+    private void showMessage(Object message) {
+        JOptionPane.showMessageDialog(frame, localize(message));
+    }
+
+    private void showMessage(Object message, String title, int messageType) {
+        JOptionPane.showMessageDialog(frame, localize(message), UiText.text(title), messageType);
+    }
+
+    private int showConfirm(Object message, String title, int optionType, int messageType) {
+        return JOptionPane.showConfirmDialog(frame, localize(message), UiText.text(title),
+                optionType, messageType);
+    }
+
+    private int showOptions(String message, String title, int optionType, int messageType,
+                            Object[] options, Object initialValue) {
+        Object[] localizedOptions = new Object[options.length];
+        for (int i = 0; i < options.length; i++) {
+            localizedOptions[i] = localize(options[i]);
+        }
+        return JOptionPane.showOptionDialog(frame, localize(message), UiText.text(title),
+                optionType, messageType, null, localizedOptions, localize(initialValue));
+    }
+
+    private static Object localize(Object value) {
+        return value instanceof String text ? UiText.text(text) : value;
     }
 
     private void setBusy(boolean value) {
@@ -735,7 +869,9 @@ public final class FlashToolApp {
         portBox.setEnabled(!value);
         refreshButton.setEnabled(!value);
         detectButton.setEnabled(!value);
+        screenMirrorButton.setEnabled(!value);
         browseButton.setEnabled(!value);
+        bundledFirmwareButton.setEnabled(!value);
         downloadButton.setEnabled(!value);
         urlField.setEnabled(!value);
         presetBox.setEnabled(!value);
@@ -751,7 +887,9 @@ public final class FlashToolApp {
         boolean ready = !busy && firmware != null && safetyCheck.isSelected() &&
                 detectedBootVersion != null && selectedPort != null &&
                 selectedPort.name().equals(detectedPort) &&
-                DfuProtocol.selectionMatches(detectedBootVersion, selectedModel());
+                DfuProtocol.selectionMatches(detectedBootVersion, selectedModel()) &&
+                (!bundledFirmwareSelected ||
+                        DfuProtocol.targetForBootloader(detectedBootVersion) == DfuProtocol.Target.K5_LEGACY);
         flashButton.setEnabled(ready);
     }
 
